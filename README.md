@@ -53,6 +53,45 @@ pip install -r requirements.txt
 - Place your `best.pt` YOLO model at the root: `cocbot/best.pt`
 - Or update `config.py` with the correct path
 
+## macOS Setup (Apple Silicon / Intel)
+
+This project was ported to run on macOS. LDPlayer does not exist on macOS, so
+use a Mac-compatible Android emulator and follow these extra steps.
+
+### 1. Install a Mac Android emulator
+Run Clash of Clans in one of:
+- **BlueStacks Air** (Apple Silicon) — easiest
+- **Android Studio** AVD / Emulator
+- **Genymotion**
+
+### 2. Point the bot at your emulator window
+In `config.py`, set `window_title_re` to match the emulator's window/app name:
+```python
+window_title_re = ".*BlueStacks.*"   # or ".*Emulator.*", ".*Genymotion.*"
+```
+The regex is matched (case-insensitive) against both the window title and the
+owning app name.
+
+### 3. Grant macOS permissions (required)
+System Settings → **Privacy & Security**:
+- **Screen Recording** → enable your terminal (or Python) — needed for screenshots
+- **Accessibility** → enable your terminal (or Python) — needed for clicks + the F12 hotkey
+
+After enabling, **fully quit and reopen** the terminal so the permissions take effect.
+
+### 4. Run
+```bash
+python main.py
+```
+
+### macOS notes
+- **GPU**: there's no CUDA on Mac. `config.gpu` defaults to `False` (EasyOCR has no
+  Apple-GPU backend and runs on CPU). YOLO will use CPU/MPS automatically.
+- **Retina displays**: handled automatically — captures are downscaled to logical
+  pixels so detection coordinates line up with clicks.
+- **F12 stop**: provided by `pynput` (no root required). If it can't register,
+  the GUI **Stop Farm** button still works.
+
 ## Usage
 
 ### Start the Bot
@@ -60,20 +99,74 @@ pip install -r requirements.txt
 python main.py
 ```
 
-This launches a Tkinter GUI with:
-- **Thresholds**: Minimum resources to look for (e.g., 200k Gold, 200k Elixir)
-- **Goals**: Total resources to farm before stopping (e.g., 5M Gold, 5M Elixir)
-- **Start/Stop buttons**: Launch or cancel the farm
-- **Log viewer**: Real-time farming activity
-- **F12 hotkey**: Emergency stop
+This launches a **monitoring dashboard** with:
+- **Live view**: a real-time preview of exactly what the bot sees (the captured
+  emulator frame). The fastest way to confirm it's looking at the game and not
+  another window/Space — use the **Preview frame** button to grab one any time.
+- **Stats bar**: Status · Runtime · Attacks · Loot (gold/elixir/dark farmed)
+- **Thresholds**: Minimum loot to attack (e.g., 200k Gold, 200k Elixir)
+- **Goals**: Total resources to farm before stopping (e.g., 5M each)
+- **Auto Modes** checkboxes: Farm / Collect / Upgrade / Gems (for Full Auto)
+- **Start Farm**: classic farm-only loop
+- **Start Full Auto**: cycles every enabled mode unattended
+- **Stop (F12)**: emergency stop
+- **Activity log**: real-time messages
+
+> The dashboard stays visible while running so you can watch everything. You can
+> even open it and click **Preview frame** *before* installing the heavy ML libs,
+> to verify your BlueStacks window/Space setup first.
+
+## Full Auto (farm + collect + upgrade + free gems)
+
+Full Auto cycles the modes you tick until your goals are met or you stop it:
+
+| Mode | What it does | Needs |
+|------|--------------|-------|
+| **Farm** | Search bases, attack when loot ≥ thresholds, collect battle loot | YOLO model (already included) |
+| **Collect** | Tap full gold/elixir/dark collector bubbles on your village | `collect_*` templates |
+| **Upgrade** | Open each configured building, tap Upgrade → Confirm if affordable | `upgrade_btn`/`confirm_btn` templates + `upgrade_tap_points` |
+| **Gems** | Clear obstacles (trees/bushes/gem boxes) + tap the Gem Mine | `obstacle`/`remove_btn` templates |
+
+> **About gems:** this collects *free* gems the game gives out (obstacles, Gem
+> Mine). It **cannot generate, inject, or buy** gems — that's server-side and no
+> screen bot can do it.
+
+### One-time setup for the new modes
+
+The bundled model only detects farming buttons, so the other modes use
+**template matching** against screenshots you capture from your own game:
+
+```bash
+python capture_templates.py     # crop the buttons/elements you want
+```
+
+Then (for upgrades only) set the buildings to upgrade in `config.py`:
+
+```python
+upgrade_tap_points = ((0.30, 0.55), (0.62, 0.40))  # (x_frac, y_frac) of the window
+```
+
+Missing a template just disables that one feature — nothing crashes. See
+`templates/README.md` for the full list and tips.
+
+### "No fails" — what's actually guaranteed
+Every mode runs inside a recovery wrapper: on any error it logs, returns to the
+home screen (verified via the YOLO `attack_btn_home` detection), and continues
+the next cycle instead of crashing. It also dismisses popups and handles
+reconnect prompts. CV-based automation can't be literally 100% reliable, but it
+won't hard-fail or get stuck — it self-recovers and keeps going.
 
 ### Configuration
 Edit `config.py` to adjust:
-- `window_title_re`: LDPlayer window regex (default: `".*LDPlayer.*"`)
+- `window_title_re`: emulator window/app regex (default: `".*BlueStacks.*"`)
 - `conf`: YOLO confidence threshold (default: 0.5)
-- `gpu`: Use GPU for inference (default: True)
+- `gpu`: Use GPU for inference (default: False — no CUDA on macOS)
 - `max_retries`: Retry attempts per detection (default: 4)
 - `model_path`: Path to YOLO model (default: `"best.pt"`)
+- `match_threshold`: Template-match strictness 0–1 (default: 0.80)
+- `cycle_interval_sec`: Pause between Full Auto cycles (default: 5)
+- `attacks_per_cycle`: Farm attacks per cycle before other modes (default: 1)
+- `upgrade_tap_points`: Buildings to auto-upgrade, as `(x_frac, y_frac)` tuples
 
 ## Architecture
 
@@ -85,9 +178,11 @@ Edit `config.py` to adjust:
 | `config.py` | Configuration dataclass |
 | `window_manager.py` | `WindowManager`: emulator connection, focus, screenshot capture |
 | `vision.py` | `VisionManager`: YOLO detection, EasyOCR reading |
+| `template_matcher.py` | `TemplateMatcher`: OpenCV matching for UI the model can't see (collect/upgrade/gems) |
 | `automation.py` | `AutomationController`: Thin wrapper around pyautogui |
-| `bot.py` | `CocBot`: Farming brain; runs in worker thread, checks `_stop_event` every sleep |
+| `bot.py` | `CocBot`: Farm + collect + upgrade + gems modes, recovery layer, Full Auto orchestrator |
 | `gui.py` | `BotGUI`: Tkinter interface on main thread; drains queue every 150ms |
+| `capture_templates.py` | Interactive tool to crop template PNGs from your live game |
 | `logger.py` | `setup_logging()`: File + console logging |
 
 ### Thread Model

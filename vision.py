@@ -1,6 +1,8 @@
-from ultralytics import YOLO
-import easyocr
 import numpy as np
+
+# NOTE: ultralytics / easyocr are imported lazily inside load() so the GUI
+# (window capture + live preview) can run before the heavy ML stack is
+# installed. Detection itself still requires them.
 
 
 class VisionManager:
@@ -28,12 +30,14 @@ class VisionManager:
         """
         if self.model is None:
             try:
+                from ultralytics import YOLO
                 self.model = YOLO(self.config.model_path)
             except Exception as e:
                 raise RuntimeError(f"Failed to load YOLO model from '{self.config.model_path}': {e}")
-        
+
         if self.reader is None:
             try:
+                import easyocr
                 self.reader = easyocr.Reader(['en'], gpu=self.config.gpu)
             except Exception as e:
                 raise RuntimeError(f"Failed to load EasyOCR reader: {e}")

@@ -1,46 +1,35 @@
-from pywinauto import Application
-import pyautogui
-import cv2
-import numpy as np
+"""
+Cross-platform window manager dispatcher.
+
+Picks the correct backend automatically by operating system, so the same bot
+codebase runs on macOS and Windows with no changes elsewhere:
+
+  - macOS   -> window_manager_mac.py   (Quartz + screencapture)
+  - Windows -> window_manager_win.py   (Win32 API + mss)
+
+Every backend exposes an identical `WindowManager` class, so the rest of the
+bot just does `from window_manager import WindowManager`.
+
+The heavy backend module (and its OS-only dependencies like pyobjc or pywin32)
+is imported lazily, so installing only the deps for your platform is enough.
+"""
+
+import sys
 
 
-class WindowManager:
-    """
-    Manages window interaction: focus, capture, and rectangle tracking.
-    Removes globals: win, win_left, win_top, win_width, win_height
-    """
+def _load_backend():
+    if sys.platform == "darwin":
+        from window_manager_mac import WindowManager as _WM
+        return _WM
+    if sys.platform.startswith("win"):
+        from window_manager_win import WindowManager as _WM
+        return _WM
+    # Linux / other: try the Windows-style region capture path via a generic
+    # backend is out of scope; fail with a clear message.
+    raise RuntimeError(
+        f"Unsupported platform '{sys.platform}'. This bot supports macOS and "
+        "Windows. (Linux is not implemented.)"
+    )
 
-    def __init__(self, config):
-        self.config = config
-        self.win_left = None
-        self.win_top = None
-        self.win_width = None
-        self.win_height = None
-        self.app = Application(backend="uia").connect(title_re=self.config.window_title_re)
-        self.win = self.app.top_window()
 
-    def focus_window(self):
-        #Switch the window to the front
-        try:
-            self.win.set_focus()
-        except Exception as e:
-            # If set_focus fails, the "restore" trick usually forces it
-            self.win.minimize()
-            self.win.restore()
-            self.win.set_focus()
-
-    def get_rect(self):
-        #Get the window rectangle (left, top, width, height)
-        rect = self.win.rectangle()
-        self.win_left = rect.left
-        self.win_top = rect.top
-        self.win_width = rect.width()
-        self.win_height = rect.height()
-
-    def capture_window(self):
-        #Capture the window content as a BGR image (OpenCV format)
-        self.focus_window()
-        self.get_rect()
-        screenshot = pyautogui.screenshot(region=(self.win_left, self.win_top, self.win_width, self.win_height))
-        frame = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
-        return frame
+WindowManager = _load_backend()
